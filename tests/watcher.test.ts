@@ -23,8 +23,8 @@ function picture(darts: P[], light = 1, cover = false): Frame {
   if (cover) for (let k = 0; k < W * H * 0.6; k++) data[k * 4] = data[k * 4 + 1] = data[k * 4 + 2] = 40;
   return { data, width: W, height: H };
 }
-const magnet = () => { const w = new Watcher('magnetic', null); w.start(picture([])); return w; };
-const see = async (w: Watcher, darts: P[], light = 1, cover = false) => w.look(picture(darts, light, cover), pose);
+const magnet = () => { const w = new Watcher('magnetic', null); w.start({ frame: picture([]), pose }); return w; };
+const see = async (w: Watcher, darts: P[], light = 1, cover = false) => w.look({ frame: picture(darts, light, cover), pose });
 
 it('knows where the camera is', () => {
   const f = cameraFoot(pose, { data: new Uint8Array(), width: W, height: H });
@@ -47,7 +47,7 @@ it('does not count a dart when another one is taken out', async () => {
   await see(w, []); expect((await see(w, [])).cleared).toBe(true);
 });
 it('ignores a player in front of the board and a change of light', async () => {
-  const w = magnet(); for (let k = 0; k < 3; k++) expect((await see(w, [], 1, true)).state).toBe('disturbed'); expect(w.confused).toBe(3);
+  const w = magnet(); for (let k = 0; k < 3; k++) expect((await see(w, [], 1, true)).state).toBe('disturbed');
   for (const l of [0.95, 0.9, 1.1]) for (let k = 0; k < 2; k++) expect((await see(w, [], l)).added).toHaveLength(0);
 });
 it('after a manual next, waits for the empty board and does not end the new turn', async () => {

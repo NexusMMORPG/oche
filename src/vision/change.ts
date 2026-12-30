@@ -6,7 +6,7 @@
  * the plane moves away from the camera's foot point (the spot on the board plane right in front of the lens).
  * So the end of the changed area that is nearest to that foot point is where the dart touches the board.
  */
-import { apply, toBoard, type Frame, type Pose } from './geometry.ts';
+import { apply, mul, toBoard, type Frame, type Pose } from './geometry.ts';
 import { hitAt } from '../game/board.ts';
 import type { FoundDart } from './pipeline.ts';
 
@@ -48,33 +48,48 @@ export function cameraFoot(pose: Pose, f: Frame): Foot {
   return { x: -dot(n1, T1), y: -dot(n2, T1), height: Math.abs(dot(n3, T1)) };
 }
 
-export interface Change { darts: FoundDart[]; /** Share of the board that looks different, 0-1. */ share: number; /** Something disappeared, compared with `present`. */ removed: boolean; mask: Uint8Array }
+/** A picture and where the board is in it. */
+export interface Shot { frame: Frame; pose: Pose }
+
+export interface Change { darts: FoundDart[]; /** Share of the board that looks different, 0-1. */ share: number; /** Size of the biggest piece that disappeared, compared with `present`. */ removed: number; mask: Uint8Array; /** Size of the biggest dart-like piece, as a share of the board. */ biggest: number }
 
 /**
- * Up to `most` darts that are in `now` but not in `before`. `present` marks where `now` differs from the empty
- * board: an area outside it looks empty now, so a dart was taken away there rather than added.
+ * Up to `most` darts that are in `now` but not in `then`. The camera may have moved in between: the board of the
+ * earlier picture is laid over the new one first. `present` marks where `now` differs from the empty board: an
+ * area outside it looks empty now, so a dart was taken away there rather than added.
+ * `old` marks the darts in `then`: they show a different side when the camera moves, which is no new dart.
  */
-export function findChange(before: Frame, now: Frame, pose: Pose, shape: DartShape, most = 3, present?: Uint8Array): Change {
-  const W = Math.floor(now.width / STEP), H = Math.floor(now.height / STEP), n = W * H;
-  const inside = new Uint8Array(n), diff = new Uint8Array(n), A = before.data, B = now.data, h = pose.h;
+export function findChange(then: Shot, shot: Shot, shape: DartShape, most = 3, present?: () => Uint8Array, old?: () => Uint8Array): Change {
+  const { frame: now, pose } = shot, W = Math.floor(now.width / STEP), H = Math.floor(now.height / STEP), n = W * H;
+  const inside = new Uint8Array(n), diff = new Uint8Array(n), B = now.data, h = pose.h;
   // Look a little past the edge of the board, because the flights stick out.
   for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
     const X = x * STEP, Y = y * STEP, w = h[6] * X + h[7] * Y + h[8], u = (h[0] * X + h[1] * Y + h[2]) / w, v = (h[3] * X + h[4] * Y + h[5]) / w, r = u * u + v * v;
     if (r < 330 * 330) inside[i] = r < 215 * 215 ? 2 : 1;
   }
+  const moved = then.pose.inv !== pose.inv, toThen = mul(then.pose.inv, h), A = overlay(then, shot, inside, W, H, moved);
   const src = (i: number) => (((i / W) | 0) * STEP * now.width + (i % W) * STEP) * 4;
   // Phones keep adjusting exposure and white balance: remove the overall change first.
   const gain = [0, 1, 2].map((k) => {
-    const q: number[] = []; for (let i = 0; i < n; i += 13) if (inside[i] === 2) { const s = src(i) + k; if (A[s] > 40) q.push((B[s] + 1) / (A[s] + 1)); }
+    const q: number[] = []; for (let i = 0; i < n; i += 13) if (inside[i] === 2 && A[i * 3 + k] > 40) q.push((B[src(i) + k] + 1) / (A[i * 3 + k] + 1));
     q.sort((a, b) => a - b); return q.length ? q[q.length >> 1] : 1;
   });
   const raw = new Float32Array(n), noise: number[] = [], [g0, g1, g2] = gain;
   for (let i = 0; i < n; i++) if (inside[i]) {
-    const s = src(i), b0 = A[s] * g0, b1 = A[s + 1] * g1, b2 = A[s + 2] * g2, c0 = B[s], c1 = B[s + 1], c2 = B[s + 2];
+    const s = src(i), a = i * 3, b0 = A[a] * g0, b1 = A[a + 1] * g1, b2 = A[a + 2] * g2, c0 = B[s], c1 = B[s + 1], c2 = B[s + 2];
     let d = Math.max(Math.abs(c0 - b0), Math.abs(c1 - b1), Math.abs(c2 - b2));
     // A shadow makes all colours darker by the same factor. It is a change, but not a dart.
     const lb = b0 + b1 + b2, q = (c0 + c1 + c2) / (lb || 1);
     if (lb > 90 && q < 0.96 && q > 0.35 && Math.max(Math.abs(c0 - b0 * q), Math.abs(c1 - b1 * q), Math.abs(c2 - b2 * q)) < (shape.shadow < 0.2 ? 9 + lb * 0.018 : 14)) d *= shape.shadow;
+    // Edges never line up perfectly after a movement: a colour that was right next to this spot is no change.
+    if (moved && d > 12 && i > W && i < n - W) {
+      let e = 0;
+      for (let k = 0; k < 3; k++) {
+        const o = a + k, l = A[o - 3], r = A[o + 3], u = A[o - 3 * W], v = A[o + 3 * W], c = B[s + k] / gain[k];
+        const lo = Math.min(A[o], l, r, u, v), hi = Math.max(A[o], l, r, u, v); e = Math.max(e, (c < lo ? lo - c : c > hi ? c - hi : 0) * gain[k]);
+      }
+      d = Math.min(d, e);
+    }
     raw[i] = d; if (i % 11 === 0 && inside[i] === 2) noise.push(d);
   }
   noise.sort((a, b) => a - b);
@@ -87,22 +102,67 @@ export function findChange(before: Frame, now: Frame, pose: Pose, shape: DartSha
     if (s / 9 > limit) diff[i] = 1;
     if (inside[i] === 2) { area++; changed += diff[i]; }
   }
-  const foot = cameraFoot(pose, now), darts: FoundDart[] = [], pieces = most > 0 ? blobs(diff, W, H, 4) : [], least = Math.max(10, area * 0.00025);
-  let removed = false, first = 0;
+  let pieces = most > 0 ? blobs(diff, W, H, 4) : [];
+  if (moved && old && pieces.length) {
+    // Drop the edges of the darts that were there already, before one of them is taken for the tip of a new dart.
+    // A piece as big as the dart itself stays: that is another dart in front of it, or the dart was taken out.
+    const was = label(old(), W, H);
+    pieces = pieces.filter((px) => {
+      let on = 0, size = 0;
+      for (const i of px) {
+        const q = apply(toThen, (i % W) * STEP, ((i / W) | 0) * STEP), s = near(was, W, H, Math.round(q.x / STEP), Math.round(q.y / STEP));
+        if (s) { on++; size = Math.max(size, s); }
+      }
+      return on <= px.length * 0.75 || px.length >= size * 0.6;
+    });
+  }
+  const foot = cameraFoot(pose, now), darts: FoundDart[] = [], least = Math.max(10, area * 0.00025);
+  let mask: Uint8Array | null = null;
+  let removed = 0, first = 0, biggest = 0;
   while (pieces.length && darts.length < most) {
     const dart = assemble(pieces, W, pose, foot, now);
     if (dart.length < least) break;
-    if (present && dart.reduce((s, i) => s + present[i], 0) < dart.length * 0.4) { removed = true; continue; }
+    if (present) {
+      mask ??= present(); let there = 0; for (const i of dart) there += mask[i];
+      if (there < dart.length * 0.4) { removed ||= dart.length / area; continue; }
+    }
+    biggest ||= dart.length / area;
     // Darts of one set are about equally big. Anything much smaller is a loose part of the first one.
     if (first && dart.length < first * 0.45) break;
     first ||= dart.length;
     const tip = touchPoint(dart, W, pose, foot, shape, (x, y) => (x < 1 || y < 1 || x >= W - 1 || y >= H - 1 ? 0 : raw[y * W + x] / limit));
     if (!tip || Math.hypot(tip.x, tip.y) > 235) continue;
     const im = apply(pose.inv, tip.x, tip.y), p = toBoard(pose, im.x, im.y);
-    if (darts.some((d) => Math.hypot(d.hit.x - p.x, d.hit.y - p.y) < 7)) continue;
+    // Two new darts at once are rare, two pieces of the same one are not.
+    if (darts.some((d) => Math.hypot(d.hit.x - p.x, d.hit.y - p.y) < 45)) continue;
     darts.push({ hit: hitAt(p.x, p.y), image: im, conf: Math.min(1, dart.length / (area * 0.004)) });
   }
-  return { darts, share: area ? changed / area : 0, removed, mask: diff };
+  return { darts, share: area ? changed / area : 0, removed, mask: diff, biggest };
+}
+
+/** Every marked pixel gets the size of the area it belongs to. */
+function label(mask: Uint8Array, W: number, H: number): Uint32Array {
+  const out = new Uint32Array(mask.length); for (const px of blobs(mask, W, H, 4)) for (const i of px) out[i] = px.length; return out;
+}
+function near(size: Uint32Array, W: number, H: number, x: number, y: number) {
+  let most = 0; for (let v = Math.max(0, y - 3); v <= Math.min(H - 1, y + 3); v++) for (let u = Math.max(0, x - 3); u <= Math.min(W - 1, x + 3); u++) most = Math.max(most, size[v * W + u]);
+  return most;
+}
+
+/** The earlier picture as the camera would see it now, at every STEP-th pixel. */
+function overlay(then: Shot, now: Shot, inside: Uint8Array, W: number, H: number, moved: boolean): Float32Array {
+  const out = new Float32Array(W * H * 3), { data, width, height } = then.frame, m = mul(then.pose.inv, now.pose.h);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    if (!inside[i]) continue;
+    const X = x * STEP, Y = y * STEP;
+    if (!moved) { const s = (Y * width + X) * 4; out[i * 3] = data[s]; out[i * 3 + 1] = data[s + 1]; out[i * 3 + 2] = data[s + 2]; continue; }
+    const w = m[6] * X + m[7] * Y + m[8], u = (m[0] * X + m[1] * Y + m[2]) / w, v = (m[3] * X + m[4] * Y + m[5]) / w;
+    // Was not in the picture then, so nothing can be said about it.
+    if (!(u >= 0 && v >= 0 && u < width - 1 && v < height - 1)) { inside[i] = 0; continue; }
+    const a = u | 0, b = v | 0, fx = u - a, fy = v - b, s = (b * width + a) * 4, r = s + width * 4;
+    for (let k = 0; k < 3; k++) out[i * 3 + k] = (data[s + k] * (1 - fx) + data[s + 4 + k] * fx) * (1 - fy) + (data[r + k] * (1 - fx) + data[r + 4 + k] * fx) * fy;
+  }
+  return out;
 }
 
 /** Direction in the picture from a dart's tail to its tip. */

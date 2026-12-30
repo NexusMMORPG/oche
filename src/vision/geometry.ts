@@ -202,6 +202,14 @@ export function toBoard(p: Pose, x: number, y: number): Point {
   return { x: (q.x * k) / r, y: (-q.y * k) / r };
 }
 
+/** The other way round: where a point of the app's board is in the picture. */
+export function fromBoard(p: Pose, x: number, y: number): Point {
+  const r = Math.hypot(x, y), from = [0, 20, R.trebleIn, R.trebleOut, R.doubleIn, R.doubleOut], to = [0, 20, p.rings.trebleIn, p.rings.trebleOut, p.rings.doubleIn, R.doubleOut];
+  let k = r;
+  for (let i = 1; i < from.length; i++) if (r <= from[i]) { k = to[i - 1] + ((r - from[i - 1]) / (from[i] - from[i - 1])) * (to[i] - to[i - 1]); break; }
+  return r === 0 ? toImage(p, 0, 0) : toImage(p, (x * k) / r, (y * k) / r);
+}
+
 export function toImage(p: Pose, x: number, y: number): Point { return apply(p.inv, x, -y); }
 
 // ---------- linear algebra ----------
@@ -210,13 +218,13 @@ export function apply(m: Mat3, x: number, y: number): Point {
   const w = m[6] * x + m[7] * y + m[8];
   return { x: (m[0] * x + m[1] * y + m[2]) / w, y: (m[3] * x + m[4] * y + m[5]) / w };
 }
-function mul(a: Mat3, b: Mat3): Mat3 {
+export function mul(a: Mat3, b: Mat3): Mat3 {
   const o = new Array(9).fill(0);
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) o[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
   return o;
 }
 function rot(a: number): Mat3 { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
-function invert(m: Mat3): Mat3 | null {
+export function invert(m: Mat3): Mat3 | null {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h, B = f * g - d * i, C = d * h - e * g, det = a * A + b * B + c * C;
   if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return null;

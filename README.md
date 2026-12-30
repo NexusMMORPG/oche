@@ -39,7 +39,7 @@ Supabase does not host websites, so put `dist/` on any static host.
 
 ## Scoring with the camera
 
-Choose **Steel tip** or **Magnetic** in the setup. Prop the phone up to one side of the board, with the whole board in the picture and good light. Start with an empty board and pull all darts after each turn. Pictures never leave the phone.
+Choose **Steel tip** or **Magnetic** in the setup. Prop the phone up to one side of the board, with the whole board in the picture and good light. Start with an empty board and pull all darts after each turn. The overlay follows the board, so the phone may move a little, and if the board leaves the picture the turn goes on once it is back. Pictures never leave the phone.
 
 | | Steel tip | Magnetic |
 |---|---|---|
@@ -47,12 +47,11 @@ Choose **Steel tip** or **Magnetic** in the setup. Prop the phone up to one side
 | Which way up | read from the numbers | the 20 has to be at the top, or use **Turn the 20** |
 | Finding darts | detection network and comparison with the picture before | comparison with the picture before |
 | Single photo | yes | no, there is no picture to compare with |
-| Phone moved during a turn | asks you to pull the darts | same |
 
 What was measured:
 
-- Steel tip: 72 of 78 darts right in 26 real turns, 20 of 26 turns completely right. Those pictures come from the project that trained the detector, so expect somewhat less on your board.
-- Magnetic: 149 of 180 darts right in **computer-drawn** pictures. About 7 in 10 with the phone straight in front, about 9 in 10 from 40 degrees or more to one side. The board itself was found in 5 of 5 real photos. No real magnetic throws have been tested yet.
+- Steel tip: 72 of 78 darts right in 26 real turns with a still phone, 67 of 78 with camera movement added to the same pictures. They come from the project that trained the detector, so expect somewhat less on your board.
+- Magnetic: 147 of 180 darts right with a still phone and 27 of 36 with a moving one, in **computer-drawn** pictures. About 6 in 10 with the phone straight in front, about 9 in 10 from 40 degrees or more to one side. The board itself was found in 5 of 5 real photos. No real magnetic throws have been measured yet.
 
 A wrong dart takes two taps to correct: tap it in the turn, then tap where it landed.
 

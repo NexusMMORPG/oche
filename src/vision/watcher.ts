@@ -1,93 +1,101 @@
-import { findChange, MAGNETIC_DART, STEEL_DART } from './change.ts';
-import type { Frame, Pose } from './geometry.ts';
+import { findChange, MAGNETIC_DART, STEEL_DART, type DartShape, type Shot } from './change.ts';
 import type { BoardKind, FoundDart } from './pipeline.ts';
 
-type Network = (f: Frame, p: Pose) => Promise<FoundDart[]>;
+type Network = (s: Shot) => Promise<FoundDart[]>;
 export type WatchState = 'ready' | 'pulling' | 'disturbed';
 export interface WatchResult { added: FoundDart[]; cleared: boolean; state: WatchState; known: FoundDart[] }
 
 /** Same spot in two looks in a row, mm. */
-const SAME = 7;
-/** More of the board than this is not a dart: somebody stands in front of it, or the phone was moved. */
+const SAME = 8;
+/** More of the board than this is not a dart: somebody stands in front of it. */
 const TOO_MUCH = 0.15;
-/** The board counts as empty again below this. */
-const EMPTY = 0.0012;
 /** Below this nothing changed at all. */
 const FAINT = 0.00015;
+/** Nothing smaller than this is a dart, as a share of the board. */
+const SMALLEST = 0.0008;
+/** Part of the size of the darts already there that a new one has at least. */
+const SLIVER = 0.22;
 
 /**
- * Follows one turn from still pictures of the board. It compares every picture with the one after the last
- * dart, to find a new dart, and with the empty board, to see when the darts have been pulled.
+ * Follows one turn from pictures of the board. It compares every picture with the one after the last dart, to
+ * find a new dart, and with the empty board, to see when the darts have been pulled.
  */
 export class Watcher {
   private kind: BoardKind;
   private network: Network | null;
-  private empty: Frame | null = null;
-  private last: Frame | null = null;
+  private empty: Shot | null = null;
+  private last: Shot | null = null;
   private known: FoundDart[] = [];
   private maybe: FoundDart[] = [];
+  /** Size of the smallest dart of this turn. */
+  private size = Infinity;
   private clear = 0;
-  private odd = 0;
   private pulling = false;
 
   /** `network` finds dart tips in the picture. Magnetic darts have none, for those pass null. */
   constructor(kind: BoardKind, network: Network | null) { this.kind = kind; this.network = network; }
 
-  get started() { return this.empty !== null; }
-  /** Looks in a row that made no sense. A few of them mean that the board has to be found again. */
-  get confused() { return this.odd; }
-
-  get count() { return this.known.length; }
-  /** Nothing is wrong with the pose, so give it another try. */
-  calm() { this.odd = 0; }
+  get darts() { return this.known; }
 
   /** Call with a picture of the board without darts. */
-  start(board: Frame) { this.empty = this.last = board; this.known = []; this.maybe = []; this.clear = this.odd = 0; this.pulling = false; }
-
-  /** The phone was moved during a turn: go on with the darts that are already counted. */
-  resume(now: Frame) { this.last = now; this.empty = this.known.length ? null : now; this.maybe = []; this.odd = 0; }
+  start(board: Shot) { this.empty = this.last = board; this.known = []; this.maybe = []; this.clear = 0; this.size = Infinity; this.pulling = false; }
 
   /** The player moved on by hand: wait until the board is empty. */
-  nextTurn() { this.pulling = this.known.length > 0; this.maybe = []; if (this.empty === null) { this.known = []; this.pulling = false; this.last = null; } }
+  nextTurn() { this.pulling = this.known.length > 0; this.maybe = []; }
 
-  async look(now: Frame, pose: Pose): Promise<WatchResult> {
+  /** The 20 was moved: the pictures stay, their poses turn along. */
+  turned(change: (s: Shot) => Shot) { if (this.empty) this.empty = change(this.empty); if (this.last) this.last = change(this.last); this.maybe = []; }
+
+  /** The darts in the last picture. */
+  private old(shape: DartShape): Uint8Array {
+    if (this.oldOf !== this.last) { this.oldOf = this.last; this.oldMask = findChange(this.empty!, this.last!, shape, 0).mask; }
+    return this.oldMask!;
+  }
+  private oldOf: Shot | null = null;
+  private oldMask: Uint8Array | null = null;
+
+  async look(now: Shot): Promise<WatchResult> {
     const none = (state: WatchState = this.pulling ? 'pulling' : 'ready'): WatchResult => ({ added: [], cleared: false, state, known: this.known });
-    if (!this.last) { this.start(now); return none(); }
-    const shape = this.kind === 'steel' ? STEEL_DART : MAGNETIC_DART, room = 3 - this.known.length;
-    const whole = this.empty ? findChange(this.empty, now, pose, shape, 0) : null;
+    if (!this.last || !this.empty) { this.start(now); return none(); }
+    const shape = this.kind === 'steel' ? STEEL_DART : MAGNETIC_DART, room = 3 - this.known.length, empty = this.empty;
+    let whole: ReturnType<typeof findChange> | null = null;
+    const all = () => (whole ??= findChange(empty, now, shape, 1));
 
-    if (this.known.length && whole && whole.share < EMPTY) {
+    const c = findChange(this.last, now, shape, Math.max(1, room), this.known.length ? () => all().mask : undefined, this.known.length ? () => this.old(shape) : undefined);
+    if (c.share > TOO_MUCH) { this.maybe = []; this.clear = 0; return none('disturbed'); }
+
+    // Empty again when nothing of the size of these darts is left.
+    if (this.known.length && (c.biggest > SMALLEST || c.removed > SMALLEST || this.pulling) && all().biggest < Math.max(SMALLEST, this.size * 0.3) && all().share < 0.02) {
       if (++this.clear < 2) return none();
       const cleared = !this.pulling; this.start(now);
       return { added: [], cleared, state: 'ready', known: [] };
     }
     this.clear = 0;
-
-    const c = findChange(this.last, now, pose, shape, Math.max(1, room), whole?.mask);
-    if (c.share > TOO_MUCH) { this.odd++; this.maybe = []; return none('disturbed'); }
-    this.odd = 0;
     // Something that was there is gone: the player has begun to pull the darts.
-    if (this.known.length && c.removed) { this.maybe = []; return none('pulling'); }
+    if (c.removed > this.size * 0.5) { this.maybe = []; return none('pulling'); }
     if (this.pulling || room <= 0) return none();
+    // When the camera moves, the darts that are already there show a slightly different side. That is much smaller than a new dart.
+    const least = Math.max(SMALLEST, this.known.length ? this.size * SLIVER : 0);
+    if (c.biggest < least) c.darts = [];
     let tips: FoundDart[] | null = null;
     if (!c.darts.length && this.network && c.share > FAINT) {
       // Hardly any change, as when only the point is in the picture. The network can still be sure.
-      tips = await this.network(now, pose);
+      tips = await this.network(now);
       const sure = tips.filter((t) => t.conf >= 0.4 && !this.known.some((k) => Math.hypot(k.hit.x - t.hit.x, k.hit.y - t.hit.y) < 12));
       c.darts = sure.slice(0, 1);
     }
     if (!c.darts.length) {
       this.maybe = [];
-      // Follow slow changes of the light, but only while nothing is going on.
-      if (c.share < EMPTY / 2) { this.last = now; if (!this.known.length) this.empty = now; }
+      // Follow slow changes of the light and of the camera, but only while nothing is going on.
+      if (c.biggest < least) { this.last = now; if (!this.known.length) this.empty = now; }
       return none();
     }
 
     const twice = c.darts.filter((d) => this.maybe.some((m) => Math.hypot(m.hit.x - d.hit.x, m.hit.y - d.hit.y) < SAME));
     this.maybe = c.darts;
     if (twice.length < c.darts.length) return none();
-    const added = (this.network ? pickTips(c.darts, tips ?? (await this.network(now, pose)), this.known) : c.darts).slice(0, room);
-    this.known = [...this.known, ...added]; this.maybe = []; this.last = now;
+    const added = (this.network ? pickTips(c.darts, tips ?? (await this.network(now)), this.known) : c.darts).slice(0, room);
+    this.known = [...this.known, ...added]; this.maybe = []; this.last = now; if (c.biggest) this.size = Math.min(this.size, c.biggest / c.darts.length);
     return { added, cleared: false, state: 'ready', known: this.known };
   }
 }
