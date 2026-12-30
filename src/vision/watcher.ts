@@ -5,7 +5,15 @@ type Network = (s: Shot) => Promise<FoundDart[]>;
 export type WatchState = 'ready' | 'pulling' | 'disturbed';
 export interface WatchResult { added: FoundDart[]; cleared: boolean; state: WatchState; known: FoundDart[] }
 
-/** Same spot in two looks in a row, mm. */
+/** A magnetic dart is counted when this many looks in a row show it in the same spot. With a network to confirm it, two do. */
+const LOOKS = 3;
+/** The network has to see at least a hint of a steel dart. */
+const HINT = 0.15;
+/** With more than this changing elsewhere the pictures do not line up, or the light changed. Then nothing is counted. */
+const RESTLESS = 0.04;
+/** After this many looks a change that is no dart, like a lamp, is part of the board. */
+const PATIENCE = 14;
+/** Same spot, mm. */
 const SAME = 8;
 /** More of the board than this is not a dart: somebody stands in front of it. */
 const TOO_MUCH = 0.15;
@@ -27,6 +35,8 @@ export class Watcher {
   private last: Shot | null = null;
   private known: FoundDart[] = [];
   private maybe: FoundDart[] = [];
+  private times = 0;
+  private odd = 0;
   /** Size of the smallest dart of this turn. */
   private size = Infinity;
   private clear = 0;
@@ -38,7 +48,7 @@ export class Watcher {
   get darts() { return this.known; }
 
   /** Call with a picture of the board without darts. */
-  start(board: Shot) { this.empty = this.last = board; this.known = []; this.maybe = []; this.clear = 0; this.size = Infinity; this.pulling = false; }
+  start(board: Shot) { this.empty = this.last = board; this.known = []; this.maybe = []; this.times = this.odd = this.clear = 0; this.size = Infinity; this.pulling = false; }
 
   /** The player moved on by hand: wait until the board is empty. */
   nextTurn() { this.pulling = this.known.length > 0; this.maybe = []; }
@@ -46,11 +56,18 @@ export class Watcher {
   /** The 20 was moved: the pictures stay, their poses turn along. */
   turned(change: (s: Shot) => Shot) { if (this.empty) this.empty = change(this.empty); if (this.last) this.last = change(this.last); this.maybe = []; }
 
+  /** The picture after the last dart. */
+  get latest() { return this.last; }
+  /** The camera or the light changed too much to compare with earlier pictures: go on from this one. */
+  rebase(now: Shot) { if (!this.known.length) this.start(now); else { this.last = now; this.maybe = []; this.times = this.odd = 0; } }
+
   /** The darts in the last picture. */
   private old(shape: DartShape): Uint8Array {
     if (this.oldOf !== this.last) { this.oldOf = this.last; this.oldMask = findChange(this.empty!, this.last!, shape, 0).mask; }
     return this.oldMask!;
   }
+  /** The clearest tip the network sees that is not one of the darts already counted. */
+  private sure(tips: FoundDart[]) { return tips.filter((t) => t.conf >= 0.4 && !this.known.some((k) => Math.hypot(k.hit.x - t.hit.x, k.hit.y - t.hit.y) < 12)).sort((a, b) => b.conf - a.conf).slice(0, 1); }
   private oldOf: Shot | null = null;
   private oldMask: Uint8Array | null = null;
 
@@ -81,21 +98,30 @@ export class Watcher {
     if (!c.darts.length && this.network && c.share > FAINT) {
       // Hardly any change, as when only the point is in the picture. The network can still be sure.
       tips = await this.network(now);
-      const sure = tips.filter((t) => t.conf >= 0.4 && !this.known.some((k) => Math.hypot(k.hit.x - t.hit.x, k.hit.y - t.hit.y) < 12));
-      c.darts = sure.slice(0, 1);
+      c.darts = this.sure(tips);
     }
+    if (c.darts.length && c.biggest && c.rest > RESTLESS) c.darts = [];
     if (!c.darts.length) {
-      this.maybe = [];
+      this.maybe = []; this.times = 0;
       // Follow slow changes of the light and of the camera, but only while nothing is going on.
-      if (c.biggest < least) { this.last = now; if (!this.known.length) this.empty = now; }
-      return none();
+      if (c.biggest < least || ++this.odd > PATIENCE) { this.last = now; this.odd = 0; if (!this.known.length) this.empty = now; }
+      return none(c.other > 0.02 || c.rest > RESTLESS ? 'disturbed' : undefined);
     }
 
-    const twice = c.darts.filter((d) => this.maybe.some((m) => Math.hypot(m.hit.x - d.hit.x, m.hit.y - d.hit.y) < SAME));
-    this.maybe = c.darts;
-    if (twice.length < c.darts.length) return none();
-    const added = (this.network ? pickTips(c.darts, tips ?? (await this.network(now)), this.known) : c.darts).slice(0, room);
-    this.known = [...this.known, ...added]; this.maybe = []; this.last = now; if (c.biggest) this.size = Math.min(this.size, c.biggest / c.darts.length);
+    const same = c.darts.length === this.maybe.length && c.darts.every((d) => this.maybe.some((m) => Math.hypot(m.hit.x - d.hit.x, m.hit.y - d.hit.y) < SAME));
+    this.times = same ? this.times + 1 : 1; this.maybe = c.darts;
+    if (this.times < (this.network ? 2 : LOOKS)) return none();
+    let found = c.darts;
+    if (this.network) {
+      tips ??= await this.network(now); const all = tips;
+      found = found.filter((d) => all.some((t) => t.conf >= HINT && Math.hypot(t.hit.x - d.hit.x, t.hit.y - d.hit.y) < 45));
+      // Seen from the side the comparison can be far off. A new tip that the network is sure of counts too.
+      if (!found.length) found = this.sure(tips);
+      if (!found.length) { if (++this.odd > PATIENCE / 2) { this.last = now; this.odd = 0; this.maybe = []; this.times = 0; } return none(); }
+      found = pickTips(found, tips, this.known);
+    }
+    const added = found.slice(0, room);
+    this.known = [...this.known, ...added]; this.maybe = []; this.times = this.odd = 0; this.last = now; if (c.biggest) this.size = Math.min(this.size, c.biggest / c.darts.length);
     return { added, cleared: false, state: 'ready', known: this.known };
   }
 }

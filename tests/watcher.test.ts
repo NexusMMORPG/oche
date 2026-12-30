@@ -25,6 +25,8 @@ function picture(darts: P[], light = 1, cover = false): Frame {
 }
 const magnet = () => { const w = new Watcher('magnetic', null); w.start({ frame: picture([]), pose }); return w; };
 const see = async (w: Watcher, darts: P[], light = 1, cover = false) => w.look({ frame: picture(darts, light, cover), pose });
+/** A dart counts at the third look: these are the first two. */
+const wait = async (w: Watcher, darts: P[]) => { for (let k = 0; k < 2; k++) expect((await see(w, darts)).added).toHaveLength(0); };
 
 it('knows where the camera is', () => {
   const f = cameraFoot(pose, { data: new Uint8Array(), width: W, height: H });
@@ -33,16 +35,16 @@ it('knows where the camera is', () => {
 });
 it('follows a whole magnetic turn, dart by dart, until the darts are pulled', async () => {
   const w = magnet(), one: P = [0, 103], two: P = [-60, -40], three: P = [12, 118];
-  expect((await see(w, [one])).added).toHaveLength(0);
+  await wait(w, [one]);
   const r = await see(w, [one]); expect(r.added).toHaveLength(1); expect(Math.hypot(r.added[0].hit.x - 0, r.added[0].hit.y - 103)).toBeLessThan(7);
   expect((await see(w, [one])).added).toHaveLength(0);
-  await see(w, [one, two]); expect((await see(w, [one, two])).added[0].hit.score).toBe(hitAt(...two).score);
-  await see(w, [one, two, three]); expect((await see(w, [one, two, three])).added).toHaveLength(1);
+  await wait(w, [one, two]); expect((await see(w, [one, two])).added[0].hit.score).toBe(hitAt(...two).score);
+  await wait(w, [one, two, three]); expect((await see(w, [one, two, three])).added).toHaveLength(1);
   await see(w, [one, two, three]); await see(w, []); expect((await see(w, [])).cleared).toBe(true);
-  await see(w, [three]); expect((await see(w, [three])).added).toHaveLength(1);
+  await wait(w, [three]); expect((await see(w, [three])).added).toHaveLength(1);
 });
 it('does not count a dart when another one is taken out', async () => {
-  const w = magnet(), one: P = [0, 103], two: P = [-60, -40]; await see(w, [one, two]); expect((await see(w, [one, two])).added).toHaveLength(2);
+  const w = magnet(), one: P = [0, 103], two: P = [-60, -40]; await wait(w, [one, two]); expect((await see(w, [one, two])).added).toHaveLength(2);
   for (let k = 0; k < 3; k++) { const r = await see(w, [one]); expect(r.added).toHaveLength(0); expect(r.state).toBe('pulling'); }
   await see(w, []); expect((await see(w, [])).cleared).toBe(true);
 });
@@ -51,9 +53,9 @@ it('ignores a player in front of the board and a change of light', async () => {
   for (const l of [0.95, 0.9, 1.1]) for (let k = 0; k < 2; k++) expect((await see(w, [], l)).added).toHaveLength(0);
 });
 it('after a manual next, waits for the empty board and does not end the new turn', async () => {
-  const w = magnet(), one: P = [0, 103]; await see(w, [one]); await see(w, [one]); w.nextTurn();
+  const w = magnet(), one: P = [0, 103]; await wait(w, [one]); await see(w, [one]); w.nextTurn();
   expect((await see(w, [one])).state).toBe('pulling'); await see(w, []); expect((await see(w, [])).cleared).toBe(false);
-  await see(w, [one]); expect((await see(w, [one])).added).toHaveLength(1);
+  await wait(w, [one]); expect((await see(w, [one])).added).toHaveLength(1);
 });
 it('prefers an exact tip near the change, and keeps the change when the tip is hidden', () => {
   const t = (x: number, y: number, conf = 0.5) => ({ hit: hitAt(x, y), image: { x: 0, y: 0 }, conf });

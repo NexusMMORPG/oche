@@ -51,7 +51,7 @@ export function cameraFoot(pose: Pose, f: Frame): Foot {
 /** A picture and where the board is in it. */
 export interface Shot { frame: Frame; pose: Pose }
 
-export interface Change { darts: FoundDart[]; /** Share of the board that looks different, 0-1. */ share: number; /** Size of the biggest piece that disappeared, compared with `present`. */ removed: number; mask: Uint8Array; /** Size of the biggest dart-like piece, as a share of the board. */ biggest: number }
+export interface Change { darts: FoundDart[]; /** Share of the board that looks different, 0-1. */ share: number; /** Size of the biggest piece that disappeared, compared with `present`. */ removed: number; mask: Uint8Array; /** Size of the biggest piece, as a share of the board. */ biggest: number; /** Size of the biggest piece that is no dart: a hand, a shadow, glare. */ other: number; /** Share of the board that changed without being part of a dart. */ rest: number }
 
 /**
  * Up to `most` darts that are in `now` but not in `then`. The camera may have moved in between: the board of the
@@ -118,7 +118,7 @@ export function findChange(then: Shot, shot: Shot, shape: DartShape, most = 3, p
   }
   const foot = cameraFoot(pose, now), darts: FoundDart[] = [], least = Math.max(10, area * 0.00025);
   let mask: Uint8Array | null = null;
-  let removed = 0, first = 0, biggest = 0;
+  let removed = 0, first = 0, biggest = 0, other = 0, used = 0;
   while (pieces.length && darts.length < most) {
     const dart = assemble(pieces, W, pose, foot, now);
     if (dart.length < least) break;
@@ -132,12 +132,54 @@ export function findChange(then: Shot, shot: Shot, shape: DartShape, most = 3, p
     first ||= dart.length;
     const tip = touchPoint(dart, W, pose, foot, shape, (x, y) => (x < 1 || y < 1 || x >= W - 1 || y >= H - 1 ? 0 : raw[y * W + x] / limit));
     if (!tip || Math.hypot(tip.x, tip.y) > 235) continue;
+    const look = looks(dart, W, H, inside, A, B, src, gain, pose, foot, shape); const size = dart.length / area, ok = isDart(look, size, shape);
+    if (!ok) { other = Math.max(other, size); continue; }
     const im = apply(pose.inv, tip.x, tip.y), p = toBoard(pose, im.x, im.y);
     // Two new darts at once are rare, two pieces of the same one are not.
     if (darts.some((d) => Math.hypot(d.hit.x - p.x, d.hit.y - p.y) < 45)) continue;
+    used += dart.length;
     darts.push({ hit: hitAt(p.x, p.y), image: im, conf: Math.min(1, dart.length / (area * 0.004)) });
   }
-  return { darts, share: area ? changed / area : 0, removed, mask: diff, biggest };
+  return { darts, share: area ? changed / area : 0, removed, mask: diff, biggest, other, rest: area ? Math.max(0, changed - used) / area : 0 };
+}
+
+/** What a changed area looks like, to tell a dart from light, hands and edges that do not line up. */
+export interface Looks {
+  /** Size on the board in mm: from tail to tip, and across. */
+  long: number; wide: number;
+  /** Length a dart would have here, mm. */
+  expected: number;
+  /** How much of the board's pattern still shows through, 0-1. Light and shadow leave it, a dart covers it. */
+  pattern: number;
+  /** Share of the area that is more than an edge. */
+  solid: number;
+  /** It reaches in from outside. */
+  reaches: boolean;
+}
+/** Limits from 360 comparisons with magnetic darts and 57 with none. */
+function isDart(l: Looks, size: number, shape: DartShape) {
+  if (size > 0.08 || l.wide > 95) return false;
+  // Seen from the side a steel dart reaches far beyond the board and is thin. The network confirms those.
+  return shape === STEEL_DART || (!l.reaches && l.wide > 13 && l.long > Math.max(13, l.expected * 0.35) && l.long < 170 + l.expected * 1.3 && l.pattern < 0.5 && l.solid > 0.12);
+}
+function looks(px: number[], W: number, H: number, inside: Uint8Array, A: Float32Array, B: ArrayLike<number>, src: (i: number) => number, gain: number[], pose: Pose, foot: Foot, shape: DartShape): Looks {
+  const on = new Set(px), pts = px.map((i) => apply(pose.h, (i % W) * STEP, ((i / W) | 0) * STEP)), n = px.length;
+  const mx = pts.reduce((s, p) => s + p.x, 0) / n, my = pts.reduce((s, p) => s + p.y, 0) / n, far = Math.hypot(mx - foot.x, my - foot.y) || 1, dx = (mx - foot.x) / far, dy = (my - foot.y) / far;
+  const along = pts.map((p) => (p.x - mx) * dx + (p.y - my) * dy).sort((a, b) => a - b), side = pts.map((p) => (p.y - my) * dx - (p.x - mx) * dy).sort((a, b) => a - b), at = (v: number[], q: number) => v[Math.min(n - 1, Math.floor(q * n))];
+  let edge = 0, core = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+  for (const i of px) {
+    const x = i % W, y = (i / W) | 0;
+    if (x < 3 || y < 3 || x >= W - 3 || y >= H - 3) continue;
+    if (!inside[i - 2] || !inside[i + 2] || !inside[i - 2 * W] || !inside[i + 2 * W]) edge++;
+    if (on.has(i - 2) && on.has(i + 2) && on.has(i - 2 * W) && on.has(i + 2 * W)) core++;
+    const s = src(i); let a = 0, b = 0; for (let k = 0; k < 3; k++) { a += A[i * 3 + k] * gain[k]; b += B[s + k]; }
+    sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+  }
+  const va = saa - (sa * sa) / n, vb = sbb - (sb * sb) / n, c = sab - (sa * sb) / n;
+  return {
+    long: at(along, 0.98) - at(along, 0.02), wide: at(side, 0.98) - at(side, 0.02), expected: (far * shape.length) / Math.max(shape.length, foot.height), solid: core / n, reaches: edge > 3,
+    pattern: va > n * 400 && vb > 0 && c > 0 ? (c * c) / (va * vb) : 0,
+  };
 }
 
 /** Every marked pixel gets the size of the area it belongs to. */

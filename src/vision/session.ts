@@ -108,7 +108,11 @@ export class Session {
     if (!found || !this.tracker || !this.pose) return;
     const near = rotatePose(found, sameTurn(found, this.pose));
     if (this.tracker.follow(f, near)) { this.pose = near; this.state = 'ready'; return; }
-    // It looks different now, for example because of the light. Trust the network and track from here.
-    this.tracker = new Tracker(f, near); this.pose = near; this.state = 'ready';
+    // It looks different now, for example because of the light. The networks are a few pixels off, which would make
+    // every edge of the board look new, so line up with the latest picture, or else start from this one.
+    const last = this.watcher.latest, newer = last && new Tracker(last.frame, last.pose), pose = newer?.follow(f, near) ?? null;
+    if (newer && pose) { this.tracker = newer; this.pose = pose; }
+    else { this.tracker = new Tracker(f, near); this.pose = near; this.watcher.rebase({ frame: f, pose: near }); }
+    this.state = 'ready';
   }
 }

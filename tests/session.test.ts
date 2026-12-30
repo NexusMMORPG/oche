@@ -41,3 +41,23 @@ it('scores a turn with a hand-held camera, somebody walking past and the board l
   expect(got).toHaveLength(3); got.forEach((g, i) => { const [x, y] = darts[i]; expect(Math.hypot(g.x - x, g.y - y)).toBeLessThan(9); });
   expect(cleared).toBe(0); await show(0, 8); expect(cleared).toBe(1); expect(got).toHaveLength(3); expect(searches).toBeGreaterThan(1);
 }, 60000);
+
+// Nothing is thrown in any of these, so nothing may be counted.
+const recolour = (f: Frame, light: (x: number, y: number) => number, add: (x: number, y: number) => number = () => 0) => { for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) for (let k = 0; k < 3; k++) f.data[i + k] = f.data[i + k] * light(x, y) + add(x, y); return f; };
+const spot = (x: number, y: number, r: number) => Math.max(0, Math.min(1, (1.3 - Math.hypot(x, y) / r) * 2));
+const nothing: Record<string, (f: Frame, k: number) => Frame> = {
+  'a lamp reflected in the board': (f, k) => (k < 5 ? f : recolour(f, () => 1, (x, y) => 110 * spot(x - 330, y - 200, 24))),
+  'a shadow that stays': (f, k) => (k < 5 ? f : recolour(f, (x, y) => 1 - 0.5 * spot(x - 300, y - 260, 60))),
+  'an arm held into the picture': (f, k) => { if (k > 4 && k < 14) for (let y = 230; y < 285; y++) for (let x = 0; x < 330; x++) f.data.set([200, 155, 130], (y * W + x) * 4); return f; },
+  'the light being switched': (f, k) => recolour(f, () => (k < 5 ? 1 : 0.55)),
+};
+for (const [name, change] of Object.entries(nothing)) it(`counts no dart on an empty board with ${name}`, async () => {
+  const ses = new Session('magnetic', { board: async () => poseAt(sway(0)), darts: async () => [] }); let n = 0;
+  for (let k = 0; k < 24; k++) { n += ses.frame(change(picture(sway(k * 0.1), []), k), k * 200).added.length; await ses.idle(); }
+  expect(n).toBe(0);
+}, 30000);
+it('counts no dart when the board is found again a little off', async () => {
+  let where = sway(0), n = 0, k = 0; const off = (m: Mat3) => { const p = poseAt(mul(move(2.5, -2, 0.006, 1.008), m)); return p; }, ses = new Session('magnetic', { board: async () => off(where), darts: async () => [] });
+  for (; k < 34; k++) { where = k < 8 ? sway(k * 0.1) : move(150, 20, 0.05); const f = k > 7 && k < 15 ? recolour(picture(where, []), () => 0) : recolour(picture(where, []), () => (k < 15 ? 1 : 0.6)); n += ses.frame(f, k * 200).added.length; await ses.idle(); }
+  expect(n).toBe(0); expect(ses.frame(picture(where, []), k * 200).pose).not.toBeNull();
+}, 30000);

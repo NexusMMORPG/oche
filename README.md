@@ -50,8 +50,11 @@ Choose **Steel tip** or **Magnetic** in the setup. Prop the phone up to one side
 
 What was measured:
 
-- Steel tip: 72 of 78 darts right in 26 real turns with a still phone, 67 of 78 with camera movement added to the same pictures. They come from the project that trained the detector, so expect somewhat less on your board.
-- Magnetic: 147 of 180 darts right with a still phone and 27 of 36 with a moving one, in **computer-drawn** pictures. About 6 in 10 with the phone straight in front, about 9 in 10 from 40 degrees or more to one side. The board itself was found in 5 of 5 real photos. No real magnetic throws have been measured yet.
+- Steel tip: 72 of 78 darts right in 26 real turns with a still phone, 69 of 78 with camera movement added to the same pictures. They come from the project that trained the detector, so expect somewhat less on your board.
+- Magnetic: 143 of 180 darts right with a still phone and 26 of 36 with a moving one, in **computer-drawn** pictures. No real magnetic throws have been measured yet.
+- Empty boards: no dart counted in 11 scenes made from real photos, with glare, shadows, an arm in the picture, changing light and focus, dim light and movement.
+
+If in doubt nothing is counted, because a missed dart is quicker to add than a wrong one is to notice.
 
 A wrong dart takes two taps to correct: tap it in the turn, then tap where it landed.
 
